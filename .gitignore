@@ -1,0 +1,18 @@
+# --- 협업 스크래치 (엔진 산출물·태스크 파일: 세션 종속, 배포 대상 아님) ---
+.aitemp/*
+!.aitemp/.gitkeep
+!.aitemp/codex/
+.aitemp/codex/*
+!.aitemp/codex/.gitkeep
+!.aitemp/agy/
+.aitemp/agy/*
+!.aitemp/agy/.gitkeep
+
+# --- 래퍼 런타임 잔재 (사용자 절대경로가 박힐 수 있음 → 배포 금지) ---
+*.part.*
+*.err.*
+engines-state.json
+
+# --- OS ---
+Thumbs.db
+.DS_Store
