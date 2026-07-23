@@ -50,7 +50,7 @@
 3. **복사에서 제외**할 것(런타임 잔재. 사용자 절대경로가 박힐 수 있어 배포하면 안 됩니다):
    `*.part.*` · `*.err.*` · `engines-state.json` · `.aitemp/`
 4. `<엔진홈>/INSTALLED.md`에 **설치 일시·출처 폴더·복사한 파일 목록**을 남기십시오(업그레이드·언인스톨의 근거).
-5. POSIX에서는 `engines/*.sh`의 실행 권한이 보존됐는지 확인하고, 아니면 `chmod +x` 하거나
+5. POSIX에서는 `engines/detect.sh`와 `engines/codex/codex_run.sh`(하위 폴더까지)의 실행 권한이 보존됐는지 확인하고, 아니면 `chmod +x` 하거나
    **항상 `bash "<엔진홈>/engines/…"` 형태로 호출**하도록 문서에 적으십시오(PATH 등록은 하지 않습니다).
 
 ### A-3) 전역 지침에 얇은 요약 삽입
@@ -92,23 +92,29 @@
 ```bash
 mkdir -p .aitemp
 bash "<엔진홈>/engines/detect.sh"                      # 무엇이 설치돼 있는지 (exit 0=하나 이상 ready, 1=전부 없음)
-bash "<엔진홈>/engines/codex_run.sh" -p "한 줄로: 너의 모델명" -o .aitemp/c_smoke.md -m luna -e low   # codex가 있으면
+bash "<엔진홈>/engines/codex/codex_run.sh" -p "한 줄로: 너의 모델명" -o .aitemp/c_smoke.md -m luna -e low   # codex가 있으면
 agy -p "정확히 OK 라고만 출력하라." --model <agy models의 슬러그> > .aitemp/g_smoke.md                 # agy가 있으면
 claude -p "정확히 OK 라고만 출력하라." --output-format text > .aitemp/a_smoke.md                      # claude가 있으면
-bash "<엔진홈>/engines/codex_run.sh" -p "hi" -o .aitemp/c_smoke.md -m definitely-bad-model            # exit 2 + 기존 파일 보존이어야 정상
+bash "<엔진홈>/engines/codex/codex_run.sh" -p "hi" -o .aitemp/c_smoke.md -m definitely-bad-model      # exit 2 + 기존 파일 보존이어야 정상
 ```
 **Windows PowerShell**
 ```powershell
 New-Item -ItemType Directory -Force .aitemp | Out-Null
 powershell -NoProfile -File "<엔진홈>\engines\detect.ps1"
-powershell -NoProfile -File "<엔진홈>\engines\codex_run.ps1" -Prompt "한 줄로: 너의 모델명" -Out .aitemp\c_smoke.md -Model luna -Effort low
+powershell -NoProfile -File "<엔진홈>\engines\codex\codex_run.ps1" -Prompt "한 줄로: 너의 모델명" -Out .aitemp\c_smoke.md -Model luna -Effort low
 agy -p "정확히 OK 라고만 출력하라." --model <슬러그> > .aitemp\g_smoke.md
 claude -p "정확히 OK 라고만 출력하라." --output-format text > .aitemp\a_smoke.md
-powershell -NoProfile -File "<엔진홈>\engines\codex_run.ps1" -Prompt "hi" -Out .aitemp\c_smoke.md -Model definitely-bad-model   # exit 2여야 정상
+powershell -NoProfile -File "<엔진홈>\engines\codex\codex_run.ps1" -Prompt "hi" -Out .aitemp\c_smoke.md -Model definitely-bad-model   # exit 2여야 정상
 ```
 - **엔진이 하나도 없는 경우도 정상 동작해야 합니다**: `detect`가 전부 `absent`를 보고하고 exit 1을 반환하며,
   협업은 비활성 상태로 남고 단독 처리가 됩니다. 이것을 오류로 처리하지 마십시오.
 - **빈 폴더에서도** 한 번 해보십시오(래퍼는 출력 상위 디렉터리를 스스로 만들어야 정상).
+- **Windows에서는 POSIX 셸(Git Bash)과 PowerShell 양쪽에서 각각 검증하십시오.** 같은 기계에서도 결과가 갈립니다(2026-07-23 실측):
+  - **엔진 바이너리가 셸마다 다르게 해석될 수 있습니다.** 예: `claude`가 Git Bash에서는 `~/.local/bin/claude`,
+    PowerShell에서는 다른 드라이브의 `claude.cmd`로 잡히고, **Git Bash의 PATH에는 아예 없어 `command not found`가 나기도 합니다.**
+    이때 `detect`는 `ready`로 보고하므로 **detect 결과만 믿고 이름으로 호출하면 실패합니다** — 호출 직전에 절대경로로 재확인하십시오.
+  - **엔진 상태 캐시 경로도 셸마다 다릅니다**(POSIX는 `~/.cache/ai-cowork/`, PowerShell은 `~\AppData\Local\ai-cowork\`).
+    한쪽에서 재탐지해도 다른 쪽 캐시는 갱신되지 않으니, 두 셸을 오가며 쓴다면 각각 재탐지해야 합니다.
 - 새 세션을 열어 전역 지침이 실제로 로드되는지, 그리고 **트리거 없이 지시했을 때 엔진 호출이 일어나지 않는지** 확인하십시오.
 - 검증을 통과한 뒤에 A-2의 `.staging/`을 제자리로 전환하십시오.
 
