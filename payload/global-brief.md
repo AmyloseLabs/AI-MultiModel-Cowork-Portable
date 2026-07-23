@@ -36,12 +36,17 @@
 ```
 codex:  <태스크 파일> | codex exec -s read-only -m <확인한 모델 ID> -o .aitemp/c_<주제>.md -
         effort: -c model_reasoning_effort=high   /   웹검색: codex --search exec …  (--search는 exec 앞)
-agy:    agy -p "<태스크 전문>" --model <agy models의 슬러그> --effort <레벨> > .aitemp/g_<주제>.md
+agy:    <엔진홈>/engines/agy/agy_run.sh  -t <태스크파일> -o .aitemp/g_<주제>.md -m <agy models의 슬러그>
+        (Windows) …\engines\agy\agy_run.ps1 -TaskFile <태스크파일> -Out .aitemp\g_<주제>.md -Model <슬러그>
 claude: claude -p "<태스크 전문>" --model <모델> --output-format text > .aitemp/a_<주제>.md
 ```
 - **모델 ID는 문서를 믿지 말고 그때그때 확인한다**(codex=래퍼 별칭표, agy=`agy models` 슬러그).
-- **성공 판정 = exit 0 + 산출 파일이 새로 생겼고 비어있지 않음.** 둘 중 하나라도 아니면 실패다.
+- **성공 판정 = exit 0 + 산출 파일이 새로 생겼고 비어있지 않음 + 검증 토큰 반환.** 하나라도 아니면 실패다.
+  앞의 두 조건만으로는 **잘려서 전달된 태스크에 대한 답도 성공으로 통과한다** → 태스크 맨 끝에 `TASK-OK-<난수>`를 두고
+  "마지막 줄에 이것만 출력하라"고 지시한 뒤 반환 여부를 확인한다(래퍼가 자동 처리).
 - agy 헤드리스에서는 승인 필요한 도구(파일 읽기·명령 실행)가 **거부**된다 → **태스크 본문을 프롬프트에 직접 싣는다.**
+- **🔴 agy는 프롬프트를 파일·stdin으로 못 받는다**(인자뿐). **Windows PowerShell에서 본문을 인자로 직접 넘기면
+  큰따옴표가 벗겨지고 인자가 쪼개져 뒷부분이 조용히 사라진다** → 반드시 `agy_run.*` 래퍼를 쓸 것.
 - **역할은 호출 시 태스크에 주입한다.** 역할 파일이 알아서 잡아줄 것이라 가정하지 않는다.
 
 ### 협업 중 지키는 것
