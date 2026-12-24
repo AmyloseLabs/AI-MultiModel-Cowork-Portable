@@ -1,0 +1,3 @@
+# 셸 스크립트가 CRLF로 체크아웃되면 macOS/Linux에서 실행이 깨진다. cmd는 반대로 CRLF가 필요하다.
+*.sh  text eol=lf
+*.cmd text eol=crlf

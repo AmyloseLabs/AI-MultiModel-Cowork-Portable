@@ -34,8 +34,8 @@
 # topic - each call must stand alone, the engine remembers nothing between calls.
 #
 # Usage:
-#   agy_run.sh -t task.md -o .aitemp/g_topic.md -m gemini-3.1-pro-high
-#   agy_run.sh -p "one-line question" -o .aitemp/g_q.md -m gemini-3.6-flash-low
+#   agy_run.sh -t task.md -o .aitemp/g_topic.md -m gemini-4-neon-high
+#   agy_run.sh -p "one-line question" -o .aitemp/g_q.md -m gemini-4-carbon-low
 #   agy_run.sh -t t.md -o o.md -m <slug> --no-token    # opt out of the token check
 set -uo pipefail
 
@@ -59,6 +59,11 @@ done
 [ -n "$OUT" ]   || { echo "provide -o <out>" >&2; exit 3; }
 [ -n "$MODEL" ] || { echo "provide -m <slug from 'agy models'>" >&2; exit 3; }
 [ -n "$TASKFILE$PROMPT" ] || { echo "provide -t <file> or -p <prompt>" >&2; exit 3; }
+# Mutually exclusive: silently preferring -t hides an orchestrator bug that
+# leaves a stale task file next to a fresh -p.
+if [ -n "$TASKFILE" ] && [ -n "$PROMPT" ]; then
+  echo "-t and -p are mutually exclusive; pass exactly one" >&2; exit 3
+fi
 [ -z "$TASKFILE" ] || [ -f "$TASKFILE" ] || { echo "task file not found: $TASKFILE" >&2; exit 3; }
 case "$EFFORT" in
   ''|low|medium|high) ;;
@@ -73,8 +78,10 @@ AGY="${AGY_BIN:-}"
 if [ -z "$AGY" ]; then
   if command -v agy >/dev/null 2>&1; then AGY="agy"
   else
-    for c in "$LOCALAPPDATA/agy/bin/agy.exe" "$HOME/AppData/Local/agy/bin/agy.exe" \
-             "$HOME/.local/bin/agy" "/usr/local/bin/agy" "/opt/homebrew/bin/agy"; do
+    # ${VAR:-} everywhere: under `set -u` a bare $LOCALAPPDATA on Linux/macOS
+    # aborts with "unbound variable" before the promised exit 3 is ever reached.
+    for c in "${LOCALAPPDATA:-}/agy/bin/agy.exe" "${HOME:-}/AppData/Local/agy/bin/agy.exe" \
+             "${HOME:-}/.local/bin/agy" "/usr/local/bin/agy" "/opt/homebrew/bin/agy"; do
       [ -x "$c" ] && { AGY="$c"; break; }
     done
   fi
@@ -83,7 +90,10 @@ fi
 
 # ---- resolve prompt (UTF-8; strip BOM) --------------------------------------
 if [ -n "$TASKFILE" ]; then
-  TEXT=$(cat "$TASKFILE") || { echo "cannot read task file: $TASKFILE" >&2; exit 3; }
+  # `$(cat f)` strips ALL trailing newlines, which are significant in markdown
+  # and in byte-exact fixtures. The x-sentinel preserves them.
+  TEXT=$(cat -- "$TASKFILE"; printf x) || { echo "cannot read task file: $TASKFILE" >&2; exit 3; }
+  TEXT="${TEXT%x}"
 else
   TEXT="$PROMPT"
 fi
@@ -122,13 +132,25 @@ if [ "$LEN" -gt 30000 ]; then
   exit 3
 fi
 
+# A directory as -o would make `mv` drop the temp file INSIDE it and still
+# return 0, so the wrapper would report success with no result file at $OUT.
+if [ -d "$OUT" ]; then
+  echo "-o is an existing directory: $OUT (pass a file path)" >&2; exit 3
+fi
 # the output dir may not exist in a freshly transplanted project
-OUTDIR=$(dirname "$OUT")
-mkdir -p "$OUTDIR" || { echo "cannot create output dir: $OUTDIR" >&2; exit 3; }
+OUTDIR=$(dirname -- "$OUT")
+if [ -e "$OUTDIR" ] && [ ! -d "$OUTDIR" ]; then
+  echo "output parent is not a directory: $OUTDIR" >&2; exit 3
+fi
+mkdir -p -- "$OUTDIR" || { echo "cannot create output dir: $OUTDIR" >&2; exit 3; }
+# Writing the reply over the task file destroys the input on the success path.
+if [ -n "$TASKFILE" ] && [ -e "$TASKFILE" ] && [ "$TASKFILE" -ef "$OUT" ] 2>/dev/null; then
+  echo "-o must differ from -t: $OUT" >&2; exit 3
+fi
 TMP="$OUT.part.$$"
 ERRLOG="$OUT.err.$$"
-rm -f "$TMP" "$ERRLOG"                       # a recycled PID must not inherit stale files
-trap 'rm -f "$TMP" "$ERRLOG"' EXIT INT TERM  # also clean up on Ctrl-C / kill
+rm -f -- "$TMP" "$ERRLOG" "$TMP.strip"       # a recycled PID must not inherit stale files
+trap 'rm -f -- "$TMP" "$ERRLOG" "$TMP.strip"' EXIT INT TERM  # also clean up on Ctrl-C / kill
 
 ARGS=(-p "$TEXT" --model "$MODEL")
 [ -n "$EFFORT" ] && ARGS+=(--effort "$EFFORT")
@@ -177,10 +199,27 @@ if [ -n "$TOKEN" ]; then
     echo "[agy_run] FAIL: verification token missing -> $OUT left untouched. Either the task was truncated/mangled on its way to the engine, or the task's own output-format rules suppressed the token line. If you have verified the task text is intact, re-run with --no-token AND read the reply before trusting it." >&2
     exit 2
   fi
-  grep -vF "$TOKEN" "$TMP" > "$TMP.strip" && mv -f "$TMP.strip" "$TMP"
+  # Remove ONLY the trailing marker line. `grep -vF` deleted every line that
+  # merely CONTAINED the token (destroying real answer text), and when the reply
+  # was nothing but the token it exited 1, so the `&&` short-circuited, the mv
+  # never ran, and the token-only file was committed as the answer.
+  LAST=$(tail -n 1 -- "$TMP" | tr -d '\r')
+  if [ "$LAST" = "$TOKEN" ]; then
+    sed '$d' -- "$TMP" > "$TMP.strip" || { echo "[agy_run] FAIL: cannot strip token" >&2; exit 2; }
+    mv -f -- "$TMP.strip" "$TMP" || { echo "[agy_run] FAIL: cannot strip token" >&2; exit 2; }
+  fi
+  if [ -z "$(tr -d '[:space:]' < "$TMP")" ]; then
+    echo "[agy_run] FAIL: reply was only the verification token, no answer body -> $OUT left untouched" >&2
+    exit 2
+  fi
   TOKDESC="token=ok"
 fi
 
-mv -f "$TMP" "$OUT" || { echo "[agy_run] FAIL: cannot write $OUT" >&2; exit 2; }
-echo "[agy_run] OK ($MODEL eff=$EFFORT $TOKDESC) -> $OUT ($(wc -c < "$OUT") bytes)"
+BYTES=$(wc -c < "$TMP" | tr -d ' ')
+mv -f -- "$TMP" "$OUT" || { echo "[agy_run] FAIL: cannot write $OUT" >&2; exit 2; }
+# Success is only success if the requested path really holds a non-empty file.
+if [ ! -f "$OUT" ] || [ ! -s "$OUT" ]; then
+  echo "[agy_run] FAIL: commit did not produce a non-empty file at $OUT" >&2; exit 2
+fi
+echo "[agy_run] OK ($MODEL eff=$EFFORT $TOKDESC) -> $OUT ($BYTES bytes)"
 exit 0

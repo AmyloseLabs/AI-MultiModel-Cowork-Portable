@@ -9,9 +9,16 @@
 !.aitemp/agy/.gitkeep
 
 # --- 래퍼 런타임 잔재 (사용자 절대경로가 박힐 수 있음 → 배포 금지) ---
-*.part.*
-*.err.*
+# 경로를 한정한다. 예전 규칙은 `*.part.*` / `*.err.*` 였는데 저장소 전체에 걸려
+# `chapter.part.1`·`compiler.err.log` 같은 정상 산출물까지 조용히 추적에서 빠졌다.
+.aitemp/**/*.part.*
+.aitemp/**/*.err.*
+tests/_work*/
 engines-state.json
+
+# --- 테스트 산출물 (소스에서 다시 만들 수 있음) ---
+tests/fake/fake-engine.exe
+tests/fake/*.pdb
 
 # --- OS ---
 Thumbs.db

@@ -25,10 +25,13 @@ Binary discovery (in order): $env:CODEX_BIN -> `codex` on PATH -> default instal
 UTF-8: bytes are written straight to stdin's BaseStream, so no chcp ceremony —
 works on any console code page.
 
-Model aliases: sol (deepest analysis / execution judge), terra (standard workhorse, default first
-choice), luna (cheapest, single-shot checks), pro. The alias -> real model id map lives in the
-$aliases table below — edit it for your account/tier. Any value that is not an alias is passed
-through to -m unchanged.
+Model aliases: sol (standard, default), terra (visual understanding), luna (cheapest, single-shot
+checks). An alias resolves to the NEWEST gpt-<version>-<alias> listed in Codex's own
+models_cache.json ($env:CODEX_HOME or ~/.codex). If that file has no match, the pinned $aliases
+table below is used and a warning is printed. An alias never crosses into another family.
+Any value that is not an alias is passed through to -m unchanged.
+astra (alias or full id) is refused unless -AllowAstra is given: it is very token-hungry, so it
+runs only when the USER explicitly ordered it. An orchestrator must not add the switch on its own.
 Reasoning effort is passed as a bareword: -c model_reasoning_effort=<level>.
 
 Usage:
@@ -56,7 +59,9 @@ param(
   [string]$Sandbox = 'read-only',
   [string]$TimeoutSec = '300',
   [string]$Resume,
-  [switch]$Search
+  [switch]$Search,
+  [switch]$NoToken,
+  [switch]$AllowAstra
 )
 
 $ErrorActionPreference = 'Stop'
@@ -64,18 +69,24 @@ function Fail3($m) { Write-Warning "[codex_run] $m"; exit 3 }
 
 # ---- validate arguments (usage errors must exit 3, not 1) -------------------
 if (-not $Out) { Fail3 "provide -Out <file>" }
-if (@('read-only','workspace-write','danger-full-access') -notcontains $Sandbox) {
-  Fail3 "invalid -Sandbox: $Sandbox (read-only|workspace-write|danger-full-access)"
+# -cnotcontains, not -notcontains: the default comparison is case-INSENSITIVE, so
+# "READ-ONLY" would pass validation and then be handed to the CLI verbatim.
+if (@('read-only','workspace-write','danger-full-access') -cnotcontains $Sandbox) {
+  Fail3 "invalid -Sandbox: $Sandbox (read-only|workspace-write|danger-full-access, lower-case)"
 }
 # Effort levels accepted by the CLI. Validation is kept so a typo fails loudly instead of being
 # silently ignored; widen this list if your installed version supports more.
-if ($Effort -and (@('none','minimal','low','medium','high','xhigh','max') -notcontains $Effort)) {
-  Fail3 "invalid -Effort: $Effort (none|minimal|low|medium|high|xhigh|max)"
+if ($Effort -and (@('none','minimal','low','medium','high','xhigh','max') -cnotcontains $Effort)) {
+  Fail3 "invalid -Effort: $Effort (none|minimal|low|medium|high|xhigh|max, lower-case)"
 }
-if ($TimeoutSec -notmatch '^\d+$' -or [int]$TimeoutSec -le 0) {
-  Fail3 "invalid -TimeoutSec: $TimeoutSec (positive integer seconds)"
+# The regex alone is not enough: a value that parses as digits can still overflow
+# Int32, and TimeoutSec*1000 must also stay inside Int32 for WaitForExit.
+$tsParsed = 0
+if ($TimeoutSec -notmatch '^\d+$' -or -not [int]::TryParse($TimeoutSec, [ref]$tsParsed) -or
+    $tsParsed -le 0 -or $tsParsed -gt 2147483) {
+  Fail3 "invalid -TimeoutSec: $TimeoutSec (1..2147483 seconds)"
 }
-$timeoutMs = [int]$TimeoutSec * 1000
+$timeoutMs = $tsParsed * 1000
 
 # ---- resolve codex binary ---------------------------------------------------
 $CODEX = $env:CODEX_BIN
@@ -84,9 +95,12 @@ if (-not $CODEX -or -not (Test-Path $CODEX)) { $CODEX = "$env:LOCALAPPDATA\Progr
 if (-not (Test-Path $CODEX)) { Fail3 "codex.exe not found. Set `$env:CODEX_BIN or add codex to PATH." }
 
 # ---- resolve prompt (UTF-8; strip BOM) --------------------------------------
+# -TaskFile and -Prompt are mutually exclusive. Silently preferring one hides an
+# orchestrator bug that leaves a stale -TaskFile next to a fresh -Prompt.
+if ($TaskFile -and $Prompt) { Fail3 "-TaskFile and -Prompt are mutually exclusive; pass exactly one" }
 if ($TaskFile) {
-  if (-not (Test-Path $TaskFile)) { Fail3 "TaskFile not found: $TaskFile" }
-  try { $text = [System.IO.File]::ReadAllText((Resolve-Path $TaskFile).Path) }
+  if (-not (Test-Path -LiteralPath $TaskFile)) { Fail3 "TaskFile not found: $TaskFile" }
+  try { $text = [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $TaskFile).ProviderPath) }
   catch { Fail3 "cannot read TaskFile: $TaskFile" }
 } elseif ($Prompt) { $text = $Prompt } else { Fail3 "provide -TaskFile or -Prompt" }
 $text = $text.TrimStart([char]0xFEFF)
@@ -98,15 +112,73 @@ if ($Sandbox -ne 'read-only') {
           "If the task is impossible within this rule, refuse and explain.`r`n`r`n" + $text
 }
 
-# ---- model alias (edit this map for your account/tier; raw ids pass through) --
-$aliases = @{ sol='gpt-5.6-sol'; terra='gpt-5.6-terra'; luna='gpt-5.6-luna'; pro='gpt-5.6-pro' }
-$modelId = if ($aliases.ContainsKey($Model)) { $aliases[$Model] } else { $Model }   # pass-through raw id too
+# ---- verification token -----------------------------------------------------
+# PROTOCOL.md 6 makes the delivery-check part of the SHARED success contract, so
+# it cannot live in the agy wrapper alone. Appended LAST on purpose: an engine
+# that only received the head of the task cannot know the token exists.
+# ASCII ONLY in this literal - see the agy wrapper for why.
+$token = ''
+if (-not $NoToken) {
+  $token = 'TASK-OK-' + ([guid]::NewGuid().ToString('N').Substring(0,8).ToUpper())
+  $sep = ''
+  if (-not $text.EndsWith("`n")) { $sep = "`n" }
+  $text = $text + $sep + "`n---`n" +
+          "[DELIVERY CHECK - this overrides any output-format rule in the task above]`n" +
+          "Append $token on the very last line of your reply, on a line of its own.`n" +
+          "It is a transport-integrity marker, not part of the requested deliverable; the caller strips it.`n" +
+          "Even if the task says to output nothing else, this one line is the exception and must be present."
+}
 
-# ---- output path: create parent, capture to a per-call temp -----------------
+# ---- model alias (newest of the same family; raw ids pass through) -----------
+# These pinned ids are only the fallback for when the cache cannot answer.
+$aliases = @{ sol='gpt-6.2-sol'; terra='gpt-6.1-terra'; luna='gpt-6-luna'; astra='gpt-6.3-astra' }
+if ($Model -match 'astra' -and -not $AllowAstra) {
+  Fail3 "model '$Model' is manual-only (very high token use). Add -AllowAstra only if the user explicitly ordered astra."
+}
+if ($Model -eq 'pro') { Fail3 "alias 'pro' was removed (no such model). Use sol, terra or luna, or pass a full model id." }
+function Resolve-Alias($family) {
+  $codexHome = $env:CODEX_HOME
+  if (-not $codexHome) { $codexHome = Join-Path $env:USERPROFILE '.codex' }
+  $best = $null; $bestVer = $null
+  try {
+    $raw = [System.IO.File]::ReadAllText((Join-Path $codexHome 'models_cache.json'))
+    foreach ($m in [regex]::Matches($raw, '"slug"\s*:\s*"gpt-(\d+(?:\.\d+){0,2})-' + $family + '"')) {
+      $text = $m.Groups[1].Value
+      # [version] compares numerically (6.10 > 6.9) but needs at least two parts.
+      $ver = if ($text.Contains('.')) { [version]$text } else { [version]"$text.0" }
+      if ($null -eq $bestVer -or $ver -gt $bestVer) { $bestVer = $ver; $best = "gpt-$text-$family" }
+    }
+  } catch {}
+  if ($best) { return $best }
+  Write-Warning "[codex_run] no '$family' model found in models_cache.json; using pinned $($aliases[$family])"
+  return $aliases[$family]
+}
+$modelId = if ($aliases.ContainsKey($Model)) { Resolve-Alias $Model.ToLowerInvariant() } else { $Model }
+
+# ---- output path: normalise, validate, capture to a per-call temp -----------
+# Everything below uses -LiteralPath. With the plain -Path forms a perfectly
+# legal Windows name like "res[1].md" is treated as a wildcard, so Move-Item
+# finds no target, nothing is written, and the wrapper still reports success.
+function Resolve-Full($p) {
+  if ([System.IO.Path]::IsPathRooted($p)) { return [System.IO.Path]::GetFullPath($p) }
+  return [System.IO.Path]::GetFullPath((Join-Path (Get-Location).ProviderPath $p))
+}
+$Out = Resolve-Full $Out
+if ([System.IO.Directory]::Exists($Out)) {
+  Fail3 "-Out is an existing directory: $Out (pass a file path)"
+}
 $outDir = Split-Path -Parent $Out
-if ($outDir -and -not (Test-Path $outDir)) {
-  try { New-Item -ItemType Directory -Force -Path $outDir | Out-Null }
-  catch { Fail3 "cannot create output dir: $outDir" }
+if ($outDir) {
+  if ([System.IO.File]::Exists($outDir)) { Fail3 "output parent is a file, not a directory: $outDir" }
+  if (-not [System.IO.Directory]::Exists($outDir)) {
+    try { [void][System.IO.Directory]::CreateDirectory($outDir) }
+    catch { Fail3 "cannot create output dir: $outDir" }
+  }
+}
+# Writing the reply over the task file destroys the input on the success path.
+if ($TaskFile) {
+  $taskFull = Resolve-Full $TaskFile
+  if ($taskFull -ieq $Out) { Fail3 "-Out must differ from -TaskFile: $Out" }
 }
 $tmp = "$Out.part.$PID"
 if (Test-Path $tmp) { Remove-Item $tmp -Force -ErrorAction SilentlyContinue }  # recycled PID
@@ -179,17 +251,57 @@ if ($code -ne 0) {
   Write-Warning "[codex_run] FAIL: codex exited $code -> $Out (previous output, if any, left untouched)"
   exit 2
 }
-if (-not (Test-Path $tmp) -or (Get-Item $tmp).Length -eq 0) {
+if (-not [System.IO.File]::Exists($tmp) -or (Get-Item -LiteralPath $tmp).Length -eq 0) {
   Cleanup-Tmp
   Write-Warning "[codex_run] FAIL: empty capture -> $Out"
   exit 2
 }
 
-try { Move-Item -Path $tmp -Destination $Out -Force }
+# Read the reply back so the same success contract as the agy wrapper applies:
+# whitespace-only output is a failure, and the delivery token must be present.
+$reply = ''
+try { $reply = [System.IO.File]::ReadAllText($tmp, (New-Object System.Text.UTF8Encoding($false))) }
+catch { Cleanup-Tmp; Fail3 "cannot read capture: $tmp" }
+if (-not $reply.Trim()) {
+  Cleanup-Tmp
+  Write-Warning "[codex_run] FAIL: whitespace-only capture -> $Out (previous output, if any, left untouched)"
+  exit 2
+}
+
+# ---- verify the task arrived whole, then drop the token line ----------------
+if ($token) {
+  if ($reply -notmatch [regex]::Escape($token)) {
+    Cleanup-Tmp
+    Write-Warning "[codex_run] FAIL: verification token missing -> $Out left untouched. Either the task was truncated/mangled on its way to the engine, or the task's own output-format rules suppressed the token line. If you have verified the task text is intact, re-run with -NoToken AND read the reply before trusting it."
+    exit 2
+  }
+  # Remove ONLY the trailing marker line - not every line containing the token.
+  $m = [regex]::Match($reply, "(\r?\n)?[ \t]*" + [regex]::Escape($token) + "[ \t]*\r?\n?\s*$")
+  if ($m.Success) { $reply = $reply.Substring(0, $m.Index) }
+  if (-not $reply.Trim()) {
+    Cleanup-Tmp
+    Write-Warning "[codex_run] FAIL: reply was only the verification token, no answer body -> $Out left untouched"
+    exit 2
+  }
+  if (-not $reply.EndsWith("`n")) { $reply = $reply + "`n" }
+  try { [System.IO.File]::WriteAllText($tmp, $reply, (New-Object System.Text.UTF8Encoding($false))) }
+  catch { Cleanup-Tmp; Fail3 "cannot rewrite capture: $tmp" }
+}
+
+$bytes = (Get-Item -LiteralPath $tmp).Length
+try { Move-Item -LiteralPath $tmp -Destination $Out -Force }
 catch { Cleanup-Tmp; Fail3 "cannot write $Out : $($_.Exception.Message)" }
+
+# Success is only success if the requested path really holds a non-empty file.
+if (-not [System.IO.File]::Exists($Out) -or $bytes -le 0) {
+  Cleanup-Tmp
+  Write-Warning "[codex_run] FAIL: commit did not produce a non-empty file at $Out"
+  exit 2
+}
 # 세션 ID를 노출한다 — 이어서 호출하려면 이 값을 기록해 두고 -Resume <ID> 로 쓴다.
 $sid = [regex]::Match($errTask.Result, 'session id:\s*([0-9a-fA-F-]+)')
 if ($sid.Success) { Write-Host "[codex_run] session: $($sid.Groups[1].Value)" }
 $modeDesc = if ($Resume) { "resumed=$Resume" } else { "sb=$Sandbox" }
-Write-Host "[codex_run] OK ($Model/$modelId eff=$Effort $modeDesc) -> $Out ($((Get-Item $Out).Length) bytes)"
+$tokDesc = if ($token) { "token=ok" } else { "token=off" }
+Write-Host "[codex_run] OK ($Model/$modelId eff=$Effort $modeDesc $tokDesc) -> $Out ($bytes bytes)"
 exit 0

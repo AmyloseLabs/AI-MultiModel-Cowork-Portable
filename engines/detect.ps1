@@ -28,14 +28,27 @@ if (-not $Out) {
   else { $Out = Join-Path $env:LOCALAPPDATA 'ai-cowork\engines-state.json' }
 }
 
+# Get-Command returns an AliasInfo for `Set-Alias codex C:\...\codex.exe`, and
+# AliasInfo.Source is EMPTY. Returning it verbatim made the function hand back an
+# empty string and skip the known-location search, so a perfectly installed CLI
+# was reported as `absent`. Resolve aliases down to the real executable.
+function Resolve-CommandPath($c) {
+  if (-not $c) { return $null }
+  while ($c.CommandType -eq 'Alias' -and $c.ResolvedCommand) { $c = $c.ResolvedCommand }
+  if ($c.Source) { return $c.Source }
+  if ($c.Path)   { return $c.Path }
+  if ($c.Definition -and (Test-Path -LiteralPath $c.Definition)) { return $c.Definition }
+  return $null
+}
+
 function Find-Bin($name, $envValue) {
   if ($envValue) {
-    $c = Get-Command $envValue -ErrorAction SilentlyContinue
-    if ($c) { return $c.Source }
-    if (Test-Path $envValue) { return (Resolve-Path $envValue).Path }
+    $p = Resolve-CommandPath (Get-Command $envValue -ErrorAction SilentlyContinue)
+    if ($p) { return $p }
+    if (Test-Path -LiteralPath $envValue) { return (Resolve-Path -LiteralPath $envValue).ProviderPath }
   }
-  $c = Get-Command $name -ErrorAction SilentlyContinue
-  if ($c) { return $c.Source }
+  $p = Resolve-CommandPath (Get-Command $name -ErrorAction SilentlyContinue)
+  if ($p) { return $p }
   # PATH에 등록되지 않는 기본 위치에 설치되는 도구가 있다.
   $candidates = @(
     (Join-Path $env:USERPROFILE ".local\bin\$name.exe"),
@@ -105,4 +118,8 @@ try {
 }
 
 if (-not $Quiet) { Write-Output $json; Write-Warning "[detect] state -> $Out" }
-if ($anyReady) { exit 0 } else { exit 1 }
+# Detection COMPLETED. Whether any engine is ready is data, not an error:
+# PROTOCOL.md says "no collaboration engines" is a normal state that falls back
+# to solo work. Returning 1 here made that normal path abort any caller running
+# under $ErrorActionPreference = 'Stop' or `set -e`.
+exit 0

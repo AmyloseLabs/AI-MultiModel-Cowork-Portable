@@ -16,7 +16,7 @@
 # 주의: 상태 파일의 경로를 **그대로 신뢰해 실행하지 말 것.** 호출 직전에 존재·실행 가능 여부를 재확인한다.
 #
 # Usage: detect.sh [--out <path>] [--quiet]
-# Exit : 0 = 하나 이상 ready, 1 = 전부 absent/found, 3 = 사용법 오류
+# Exit : 0 = 탐지 완료(ready가 없어도 정상), 3 = 사용법 오류 또는 상태 파일 기록 불가
 set -uo pipefail
 
 OUT=""; QUIET=""
@@ -95,5 +95,8 @@ printf '%s\n' "$JSON" > "$TMP" && mv -f "$TMP" "$OUT" || { rm -f "$TMP"; echo "c
 
 [ -n "$QUIET" ] || printf '%s\n' "$JSON"
 [ -n "$QUIET" ] || echo "[detect] state -> $OUT" >&2
-[ "$ANY_READY" -eq 1 ] && exit 0
-exit 1
+# Detection COMPLETED. Whether any engine is ready is data, not an error:
+# PROTOCOL.md says "no collaboration engines" is a normal state that falls back
+# to solo work. Returning 1 here made that normal path abort any caller running
+# under `set -e`.
+exit 0

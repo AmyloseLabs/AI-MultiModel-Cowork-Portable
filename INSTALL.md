@@ -10,7 +10,7 @@
   그때는 협업 기능이 비활성 상태로 남고 단독 처리로 동작합니다.
 - **쓰기 권한**: 홈 디렉터리 밖 쓰기 금지, 읽기 전용 파일시스템, 관리형(원격) 환경이면 자동 설치가 불가능합니다.
   이 경우 **설치를 시도하지 말고**, 사용자가 손으로 복사할 수 있도록 "무엇을 어디에 넣어야 하는지" 목록만 출력하십시오.
-- **동시 설치 금지**: 여러 AI가 동시에 설치하면 엔진홈 복사와 백업 파일이 경합합니다. 한 번에 하나만 진행하십시오.
+- **동시 설치 금지**: 한 번에 하나만 진행하십시오. 설치 스크립트도 잠금 파일로 막습니다.
 - **엔진 상태 확인**(권장): `engines/detect.sh` 또는 `engines/detect.ps1`을 실행해 무엇이 설치돼 있는지 먼저 파악하십시오.
   버전이 낮은 엔진(예: agy 1.0.15 미만)은 헤드리스 출력이 유실되므로 업데이트를 권고하십시오.
 
@@ -27,111 +27,81 @@
 
 ## (A) 전역 설치 절차
 
-### A-1) 엔진홈 결정 — **절대경로가 정식 모드입니다**
-기본값 제안: `~/.ai-cowork` (Windows는 `%USERPROFILE%\.ai-cowork`).
-- 사용자에게 경로를 확인받고, 없으면 만드십시오. **공백이 포함된 경로도 허용**되므로 이후 모든 명령에서 인용부호로 감싸십시오.
-- 이 절차는 **환경변수에 의존하지 않습니다.** 삽입할 문서·검증 명령 모두 **결정된 절대경로를 문자 그대로 써 넣습니다.**
-  (`setx`로 설정한 환경변수는 현재 프로세스에 즉시 반영되지 않아 설치 직후 검증이 실패합니다.)
-- 편의를 위해 `AICOWORK_HOME` 환경변수를 **추가로** 설정하는 것은 자유입니다.
+> **파일을 손으로 복사하지 마십시오.** 복사·검증·전환·백업은 설치 스크립트가 처리합니다.
+> 아래는 Windows 기준이며, 그 외 환경에서는 `install.cmd`를 `bash install.sh`로 바꾸면 됩니다.
 
-### A-2) 복사 매니페스트 — 스테이징 후 전환
-1. 기존 엔진홈이 이미 있으면(=`PROTOCOL.md`가 존재) **덮어쓰지 마십시오.**
-   `<엔진홈>.bak.<YYYYMMDD-HHMMSS>`로 통째 백업하거나, 사용자에게 (백업 후 교체 / 중단) 선택지를 주고 승인받으십시오.
-2. 새 내용은 `<엔진홈>/.staging/`에 먼저 복사하고, **A-5 검증을 통과한 뒤** 제자리로 옮기십시오.
+### A-1) 엔진홈과 전역 지침 파일 결정
+- 엔진홈 기본값: `~/.ai-cowork` (Windows는 `%USERPROFILE%\.ai-cowork`). 사용자에게 경로를 확인받고 **절대경로**를 쓰십시오.
+- 전역 지침 파일은 도구마다 다릅니다. 아래는 힌트이며 실제 로드 경로를 직접 확인하십시오.
 
-| 원본 | 대상 | 용도 |
-|---|---|---|
-| `payload/PROTOCOL.md` | `<엔진홈>/PROTOCOL.md` | 협업 프로토콜 본문 |
-| `payload/roles/` | `<엔진홈>/roles/` | 프로젝트 이식용 역할 템플릿 보관 |
-| `engines/` | `<엔진홈>/engines/` | codex 래퍼(`engines/codex/`) + agy 래퍼(`engines/agy/`) + 엔진 감지 스크립트 |
-| `docs/` | `<엔진홈>/docs/` | 전제조건·크로스OS 메모 |
-| `payload/global-brief.md` | (파일 복사가 아니라 **A-3에서 전역 지침에 삽입**) | 상시 로드용 요약 |
-
-3. **복사에서 제외**할 것(런타임 잔재. 사용자 절대경로가 박힐 수 있어 배포하면 안 됩니다):
-   `*.part.*` · `*.err.*` · `engines-state.json` · `.aitemp/`
-4. `<엔진홈>/INSTALLED.md`에 **설치 일시·출처 폴더·복사한 파일 목록**을 남기십시오(업그레이드·언인스톨의 근거).
-5. POSIX에서는 `engines/detect.sh` · `engines/codex/codex_run.sh` · `engines/agy/agy_run.sh`(하위 폴더까지)의 실행 권한이 보존됐는지 확인하고, 아니면 `chmod +x` 하거나
-   **항상 `bash "<엔진홈>/engines/…"` 형태로 호출**하도록 문서에 적으십시오(PATH 등록은 하지 않습니다).
-
-### A-3) 전역 지침에 얇은 요약 삽입
-`payload/global-brief.md`의 내용을 **당신의 전역 지침 파일**에 삽입합니다. `{{AICOWORK_HOME}}`은 A-1의 **절대경로로 치환**하십시오.
-
-| 도구 | 전역 지침 파일(힌트 — 실제 로드 경로를 직접 확인할 것) |
+| 도구 | 전역 지침 파일 |
 |---|---|
 | Claude Code | `~/.claude/CLAUDE.md` |
-| Codex | `~/.codex/AGENTS.md` (`$CODEX_HOME`이 설정돼 있으면 그쪽) |
-| agy (Antigravity CLI) | `~/.gemini/GEMINI.md` — 전역 컨텍스트의 기본 경로. `AGENTS.md`도 읽는 구성이 있으나 **워크스페이스 범위일 수 있음** |
+| Codex | `~/.codex/AGENTS.md` (`$CODEX_HOME`이 있으면 그쪽) |
+| agy (Antigravity CLI) | `~/.gemini/GEMINI.md` |
 | 그 외 AGENTS.md 계열 | 각 도구의 전역 지침 파일 |
 
-**설치 전에 반드시 확인할 것**
-- **Codex**: 전역에 `AGENTS.override.md`가 있으면 그것이 우선하고 `AGENTS.md`가 무시될 수 있습니다.
-  존재 여부를 먼저 확인하고, 있으면 **사용자에게 알리고 어디에 넣을지 확인받으십시오.**
-- **agy**: 힌트 경로가 실제로 로드되는지 확신할 수 없으면, 짧은 표식 문장을 넣고 새 세션에서 반영되는지로 검증하십시오.
-  또한 agy는 **워크스페이스 밖 파일을 읽지 못할 수 있으므로**, agy용 전역 지침에서 `<엔진홈>/PROTOCOL.md`는
-  "필요하면 사용자에게 열어 달라고 요청" 대상으로만 안내하십시오.
+- **Codex**: `AGENTS.override.md`가 있으면 `AGENTS.md`가 무시될 수 있습니다. 있으면 사용자에게 알리고 어디에 넣을지 확인받으십시오.
+- **agy**: 워크스페이스 밖 파일을 읽지 못할 수 있습니다. 새 세션에서 지침이 실제로 로드되는지 확인하십시오.
 
-**덮어쓰기 금지 — 마커 규약**
-- 삽입은 마커 사이에만 합니다: `<!-- BEGIN ai-cowork -->` … `<!-- END ai-cowork -->`.
-- 마커가 **정확히 한 쌍**이면 **마커를 포함한 구간 전체**를 교체합니다(재설치·업그레이드).
-- 마커가 **없으면** 파일 끝에 추가합니다.
-- 마커가 **여러 쌍·한쪽만·중첩**이면 **손대지 말고 중단**하고 사용자에게 보고하십시오.
-- 쓰기 전에 원본을 `<파일명>.bak.<YYYYMMDD-HHMMSS>`로 백업합니다(타임스탬프 필수 — 기존 `.bak`을 덮어쓰지 않게).
-- **인코딩·개행 보존**: UTF-8로 읽고 UTF-8로 씁니다. **BOM을 새로 붙이지 마십시오**
-  (Windows PowerShell 5.1의 `>`·`Out-File` 기본 동작 주의). 원본의 개행 방식을 유지합니다.
-- 임시 파일에 쓴 뒤 교체하고, 교체 후 백업본과 비교해 **마커 밖 내용이 변하지 않았는지** 확인하십시오.
-
-### A-4) 역할 파일은 전역에 설치하지 않습니다 — 기본 정책
-- 이유: codex는 전역과 프로젝트 지침을 **병합**합니다. 전역에 프로젝트 종속 역할을 넣으면 **모든 프로젝트로 새어 나갑니다.**
-- 역할은 **프로젝트별로만** 두고((B) 참조), 전역에서는 **호출할 때 태스크 본문에 역할을 실어 보냅니다.**
-- (선택) 사용자가 굳이 원하면 전역에는 **프로젝트 중립적 최소 자세**만 넣고 도메인 규칙은 절대 넣지 마십시오.
-
-### A-5) 검증 — 플랫폼별로 그대로 실행하고 결과를 보고
-> `<엔진홈>`은 A-1의 절대경로로 치환하십시오. **1번 전에 `.aitemp`를 먼저 만듭니다.**
-
-**POSIX (macOS / Linux / Git Bash)**
-```bash
-mkdir -p .aitemp
-bash "<엔진홈>/engines/detect.sh"                      # 무엇이 설치돼 있는지 (exit 0=하나 이상 ready, 1=전부 없음)
-bash "<엔진홈>/engines/codex/codex_run.sh" -p "한 줄로: 너의 모델명" -o .aitemp/c_smoke.md -m luna -e low   # codex가 있으면
-bash "<엔진홈>/engines/agy/agy_run.sh" -p '이 줄에 큰따옴표 "따옴표" 가 그대로 도착했는지 한 문장으로 답하라.' \
-     -o .aitemp/g_smoke.md -m <agy models의 슬러그>                                                   # agy가 있으면
-claude -p "정확히 OK 라고만 출력하라." --output-format text > .aitemp/a_smoke.md                      # claude가 있으면
-bash "<엔진홈>/engines/codex/codex_run.sh" -p "hi" -o .aitemp/c_smoke.md -m definitely-bad-model      # exit 2 + 기존 파일 보존이어야 정상
-bash "<엔진홈>/engines/agy/agy_run.sh" -p "hi" -o .aitemp/g_smoke.md -m definitely-bad-slug           # exit 2 + 기존 파일 보존이어야 정상
+### A-2) 설치 또는 업데이트
 ```
+install.cmd status  --home "<엔진홈>"
+install.cmd install --home "<엔진홈>" --dry-run
+install.cmd install --home "<엔진홈>"
+```
+- 활성 릴리스가 이미 있으면 `install`은 거부됩니다. `update`를 쓰십시오.
+- **옛 수동 절차로 만든 엔진홈**(`PROTOCOL.md`는 있는데 `current` 파일이 없음)은 먼저 폴더 전체를
+  `<엔진홈>.bak.<YYYYMMDD-HHMMSS>`로 복사해 백업한 뒤 `install`을 실행하십시오. 루트의 `roles/`, `docs/`, `INSTALLED.md`는
+  설치 도구가 관리하지 않아 옛 내용으로 남습니다. 정리 여부는 사용자에게 확인받으십시오.
+- 새 파일은 `releases/<ID>/`에 만들어지고, **검증을 통과한 뒤에만** 활성화됩니다. 실패하면 기존 버전이 그대로 유지됩니다.
+
+### A-3) 전역 지침에 요약 삽입
+```
+install.cmd configure --home "<엔진홈>" --brief "<전역 지침 파일>"
+```
+- `<!-- BEGIN ai-cowork -->` … `<!-- END ai-cowork -->` 구간만 교체하고, 없으면 파일 끝에 추가합니다. 원본은 자동으로 백업됩니다.
+- **마커 구간은 통째로 교체됩니다.** 사용자가 그 안에 직접 추가한 규칙이 있는지 먼저 비교하고,
+  있으면 `payload/global-brief.md`에 반영하거나 마커 밖으로 옮긴 뒤 실행하십시오.
+- 마커의 짝이 맞지 않거나 여러 개면 스크립트가 중단합니다. 임의로 고치지 말고 사용자에게 보고하십시오.
+- 실행 후 백업본과 비교해 마커 밖 내용이 바뀌지 않았는지 확인하십시오.
+
+### A-4) 역할 파일은 전역에 설치하지 않습니다
+- 전역에 프로젝트 역할을 넣으면 모든 프로젝트에 적용됩니다. 역할은 프로젝트별로만 두고((B) 참조),
+  전역에서는 **호출할 때 태스크 본문에 역할을 실어 보냅니다.**
+
+### A-5) 검증
+빈 폴더에서 실행하십시오. 엔진 호출은 쿼터를 사용합니다.
+
 **Windows PowerShell**
 ```powershell
-New-Item -ItemType Directory -Force .aitemp | Out-Null
 powershell -NoProfile -File "<엔진홈>\engines\detect.ps1"
-powershell -NoProfile -File "<엔진홈>\engines\codex\codex_run.ps1" -Prompt "한 줄로: 너의 모델명" -Out .aitemp\c_smoke.md -Model luna -Effort low
-powershell -NoProfile -File "<엔진홈>\engines\agy\agy_run.ps1" -Prompt '이 줄에 큰따옴표 "따옴표" 가 그대로 도착했는지 한 문장으로 답하라.' -Out .aitemp\g_smoke.md -Model <슬러그>
-claude -p "정확히 OK 라고만 출력하라." --output-format text > .aitemp\a_smoke.md
-powershell -NoProfile -File "<엔진홈>\engines\codex\codex_run.ps1" -Prompt "hi" -Out .aitemp\c_smoke.md -Model definitely-bad-model   # exit 2여야 정상
-powershell -NoProfile -File "<엔진홈>\engines\agy\agy_run.ps1" -Prompt "hi" -Out .aitemp\g_smoke.md -Model definitely-bad-slug        # exit 2여야 정상
+powershell -NoProfile -File "<엔진홈>\engines\codex\codex_run.ps1" -Prompt "Reply with OK" -Out .aitemp\c_smoke.md -Model luna -Effort low
+powershell -NoProfile -File "<엔진홈>\engines\agy\agy_run.ps1" -Prompt "Reply with OK" -Out .aitemp\g_smoke.md -Model <agy models의 슬러그>
 ```
-- **agy 스모크는 큰따옴표가 든 프롬프트로 하십시오.** 래퍼 없이 PowerShell에서 부르면 따옴표가 벗겨지고
-  인자가 쪼개져 뒷부분이 조용히 사라지는데, 이 손상은 exit 0 + 비어있지 않은 파일로 통과합니다.
-  래퍼는 태스크 끝에 검증 토큰을 붙여 전문 도달을 확인하므로, 손상되면 **exit 2 + 기존 파일 보존**으로 실패합니다.
-- **엔진이 하나도 없는 경우도 정상 동작해야 합니다**: `detect`가 전부 `absent`를 보고하고 exit 1을 반환하며,
-  협업은 비활성 상태로 남고 단독 처리가 됩니다. 이것을 오류로 처리하지 마십시오.
-- **빈 폴더에서도** 한 번 해보십시오(래퍼는 출력 상위 디렉터리를 스스로 만들어야 정상).
-- **Windows에서는 POSIX 셸(Git Bash)과 PowerShell 양쪽에서 각각 검증하십시오.** 같은 기계에서도 결과가 갈립니다(2026-07-23 실측):
-  - **엔진 바이너리가 셸마다 다르게 해석될 수 있습니다.** 예: `claude`가 Git Bash에서는 `~/.local/bin/claude`,
-    PowerShell에서는 다른 드라이브의 `claude.cmd`로 잡히고, **Git Bash의 PATH에는 아예 없어 `command not found`가 나기도 합니다.**
-    이때 `detect`는 `ready`로 보고하므로 **detect 결과만 믿고 이름으로 호출하면 실패합니다** — 호출 직전에 절대경로로 재확인하십시오.
-  - **엔진 상태 캐시 경로도 셸마다 다릅니다**(POSIX는 `~/.cache/ai-cowork/`, PowerShell은 `~\AppData\Local\ai-cowork\`).
-    한쪽에서 재탐지해도 다른 쪽 캐시는 갱신되지 않으니, 두 셸을 오가며 쓴다면 각각 재탐지해야 합니다.
-- 새 세션을 열어 전역 지침이 실제로 로드되는지, 그리고 **트리거 없이 지시했을 때 엔진 호출이 일어나지 않는지** 확인하십시오.
-- 검증을 통과한 뒤에 A-2의 `.staging/`을 제자리로 전환하십시오.
+**POSIX (macOS / Linux / Git Bash)**
+```bash
+bash "<엔진홈>/engines/detect.sh"
+bash "<엔진홈>/engines/codex/codex_run.sh" -p "Reply with OK" -o .aitemp/c_smoke.md -m luna -e low
+bash "<엔진홈>/engines/agy/agy_run.sh" -p "Reply with OK" -o .aitemp/g_smoke.md -m <agy models의 슬러그>
+printf 'Reply with OK\n' | claude -p --model <모델> --output-format text > .aitemp/a_smoke.md
+```
+- 설치되지 않은 엔진은 건너뜁니다. **엔진이 하나도 없어도 정상**이며, `detect`는 전부 `absent`로 보고하고 exit 0을 반환합니다.
+- **Windows에서는 PowerShell과 Git Bash 양쪽에서 확인하십시오.** 같은 이름이 서로 다른 실행 파일로 잡힐 수 있고,
+  엔진 상태 캐시의 위치도 셸마다 다릅니다.
+- 새 세션에서 전역 지침이 로드되는지, **트리거 없이 지시했을 때 엔진 호출이 일어나지 않는지** 확인하십시오.
 
 ### A-6) 완료 보고
-엔진홈 절대경로 / 전역 지침 파일 실제 경로 / 백업 파일명 / 마커 교체인지 신규 추가인지 / `AGENTS.override.md` 존재 여부 /
-감지된 엔진과 상태(absent·found·ready) / 검증 결과(플랫폼별) / `INSTALLED.md` 위치를 한눈에 보고하십시오.
+엔진홈 절대경로 / 활성 릴리스 ID / 전역 지침 파일과 백업 파일 경로 / 마커 교체인지 신규 추가인지 / 감지된 엔진과 상태 / 검증 결과를 보고하십시오.
 
-### A-7) 언인스톨 / 업그레이드
-- **언인스톨**: 전역 지침 파일에서 **마커 구간만** 제거하고, `INSTALLED.md`에 기록된 파일만 지웁니다.
-  사용자가 엔진홈에 직접 넣은 파일은 건드리지 않습니다. 엔진홈 폴더 자체의 삭제는 **사용자 승인 후에만** 합니다.
-- **업그레이드**: A-2의 백업 → 스테이징 → 검증 → 전환 순서를 반복합니다. 마커 구간은 통째로 교체됩니다.
+### A-7) 되돌리기 · 복구 · 제거
+```
+install.cmd rollback    --home "<엔진홈>"            # 직전 릴리스로 되돌리기
+install.cmd recover     --home "<엔진홈>"            # 중단된 설치 정리
+install.cmd unconfigure --brief "<전역 지침 파일>"   # 마커 구간 제거
+install.cmd uninstall   --home "<엔진홈>" --yes      # 관리 파일 제거 (user/는 유지)
+```
+- `uninstall`은 **사용자가 명시적으로 요청했을 때만** 실행하십시오.
 
 ---
 
